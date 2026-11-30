@@ -1077,6 +1077,8 @@ let camouAmbientGestureSeen = false;
 let camouAmbientFadeFrame = null;
 let camouAmbientFadeActive = false;
 let camouAmbientFadeGeneration = 0;
+// YouTube-Wiedergabestatus
+let youtubeVideoPlaying = false;
 
 function camouCancelAmbientFade() {
   // Beim schnellen Umschalten zwischen Video und Loop keine alten
@@ -1139,7 +1141,12 @@ function camouFadeAmbientForVideo() {
 
 function camouPlayAmbientIfPossible() {
   // Sobald das Video pausiert wird, sofort mit normalem Pegel weiter.
-  if (homeVideoStarting || !homeVideo.paused || document.hidden) return;
+  if (
+  youtubeVideoPlaying ||
+  homeVideoStarting ||
+  !homeVideo.paused ||
+  document.hidden
+) return;
   camouCancelAmbientFade();
   camouAmbientAudio.volume = CAMOU_AMBIENT_BASE_VOLUME;
   if (!camouAmbientAudio.paused) return;
@@ -6979,64 +6986,811 @@ function camouDrawTracklist() {
   sceneNeedsRender = true;
 }
 
-const CAMOU_COUNTDOWN_TARGET = new Date(2026, 10, 27, 0, 0, 0, 0);
+/* =========================================
+   CAMOU / SINCE
+   ZEIT SEIT DEM ONLINE-START
+========================================= */
+
+// Startzeit: 27. November 2026, 00:00 Uhr Schweizer Zeit
+const CAMOU_ONLINE_SINCE =
+  new Date("2026-11-27T00:00:00+01:00");
+
 
 function camouDrawCountdown() {
+
   const { canvas, texture } = camouCountdownOverlay;
   const ctx = canvas.getContext("2d");
+
   const w = canvas.width;
   const h = canvas.height;
-  const remaining = Math.max(0, CAMOU_COUNTDOWN_TARGET.getTime() - Date.now());
 
-  const totalSeconds = Math.floor(remaining / 1000);
-  const days = Math.floor(totalSeconds / 86400);
-  const hours = Math.floor((totalSeconds % 86400) / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
+  // Vergangene Zeit seit dem Start berechnen
+  const elapsed = Math.max(
+    0,
+    Math.floor(
+      (Date.now() - CAMOU_ONLINE_SINCE.getTime()) / 1000
+    )
+  );
+
+  const days = Math.floor(elapsed / 86400);
+  const hours = Math.floor((elapsed % 86400) / 3600);
+  const minutes = Math.floor((elapsed % 3600) / 60);
+  const seconds = elapsed % 60;
 
   ctx.clearRect(0, 0, w, h);
+
   ctx.save();
+
   ctx.translate(w / 2, h / 2);
+
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
 
-  // Die alte Countdown-Ueberschrift wurde entfernt.
+  // Überschrift
+  ctx.fillStyle = "rgba(38,86,93,.85)";
+  ctx.font = "500 24px 'DM Mono', monospace";
 
+  ctx.fillText(
+    "CAMOU / SINCE",
+    0,
+    -112
+  );
+
+  // Grosse Tagesanzeige
   ctx.fillStyle = "#FCFCFC";
   ctx.shadowColor = "rgba(0,0,0,.48)";
   ctx.shadowBlur = 12;
+
   ctx.font = "300 112px Manrope, Arial, sans-serif";
-  ctx.fillText(String(days).padStart(2, "0"), 0, 8);
+
+  ctx.fillText(
+    String(days).padStart(2, "0"),
+    0,
+    -8
+  );
+
   ctx.shadowBlur = 0;
 
-  ctx.fillStyle = "rgba(38,86,93,.80)";
-  ctx.font = "500 20px 'DM Mono', monospace";
-  ctx.fillText("TAGE", 0, 67);
+  // Beschriftung
+  ctx.fillStyle = "rgba(38,86,93,.85)";
+  ctx.font = "500 19px 'DM Mono', monospace";
 
+  ctx.fillText(
+    "TAGE ONLINE",
+    0,
+    65
+  );
+
+  // Stunden, Minuten und Sekunden
   ctx.fillStyle = "#FCFCFC";
-  ctx.font = "500 30px 'DM Mono', monospace";
+  ctx.font = "500 29px 'DM Mono', monospace";
+
   ctx.fillText(
     `${String(hours).padStart(2, "0")} : ${String(minutes).padStart(2, "0")} : ${String(seconds).padStart(2, "0")}`,
     0,
-    112
+    119
   );
 
+  // Startdatum
   ctx.fillStyle = "rgba(38,86,93,.78)";
   ctx.font = "500 17px 'DM Mono', monospace";
-  ctx.fillText("27 . 11 . 2026", 0, 174);
+
+  ctx.fillText(
+    "27 . 11 . 2026",
+    0,
+    184
+  );
 
   ctx.restore();
+
   texture.needsUpdate = true;
   sceneNeedsRender = true;
 }
 
+// Beide Kugelflächen initial zeichnen
 camouDrawTracklist();
 camouDrawCountdown();
 
-// Nur die Countdown-Flaeche wird sekundenweise neu gezeichnet.
+// Counter jede Sekunde aktualisieren
 const camouCountdownTimer = window.setInterval(
   camouDrawCountdown,
   1000
 );
 
 /* ENDE CAMOU – TRACKLIST + COUNTDOWN */
+
+
+// ============================================================
+// CAMOU / YOUTUBE FENSTER AUF DER GROSSEN 3D-KUGEL
+// ============================================================
+
+const CAMOU_YOUTUBE_ID = "X-5j2UTqLy0";
+
+// ------------------------------------------------------------
+// 1. FREIE POSITION AUF DER GROSSEN KUGEL
+// ------------------------------------------------------------
+
+// Eigener Ort auf der Hauptkugel.
+// Bewusst getrennt vom kleinen Planeten und
+// den bereits vorhandenen Inhaltsbereichen.
+
+const CAMOU_YOUTUBE_PLACE = {
+  lon: 175,
+  lat: -45,
+  tiltR: -6 * RAD
+};
+
+
+// ------------------------------------------------------------
+// 2. GEKRÜMMTE VIDEO-FENSTER-FLÄCHE ERZEUGEN
+// ------------------------------------------------------------
+
+const camouYouTubeOverlay =
+  camouCreateOverlayCanvas(CAMOU_YOUTUBE_PLACE);
+
+// Eigene Kennung für die Klickerkennung.
+camouYouTubeOverlay.mesh.userData.sectionIndex = 6;
+
+// In die vorhandene 3D-Klickerkennung aufnehmen.
+CAMOU_V2_MESHES[6] = camouYouTubeOverlay.mesh;
+
+
+// ------------------------------------------------------------
+// 3. VIDEO-FENSTER ZEICHNEN
+// ------------------------------------------------------------
+
+function camouDrawYouTubeWindow(image = null) {
+
+  const canvas = camouYouTubeOverlay.canvas;
+  const texture = camouYouTubeOverlay.texture;
+
+  const ctx = canvas.getContext("2d");
+
+  const w = canvas.width;
+  const h = canvas.height;
+
+  ctx.clearRect(0, 0, w, h);
+
+// Position und Grösse des Fensters
+const x = 55;
+const y = 105;
+const width = 526;
+const height = 390;
+
+  ctx.save();
+
+  // Äusserer Schatten
+  ctx.shadowColor = "rgba(0,0,0,.30)";
+  ctx.shadowBlur = 28;
+  ctx.shadowOffsetY = 15;
+
+  // Silberner Fensterrahmen
+  const frame = ctx.createLinearGradient(
+    x, y, x, y + height
+  );
+
+  frame.addColorStop(0, "#F5F7FA");
+  frame.addColorStop(.35, "#DCE2E8");
+  frame.addColorStop(.75, "#C5CDD5");
+  frame.addColorStop(1, "#ADB7C0");
+
+  ctx.fillStyle = frame;
+
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, 12);
+  ctx.fill();
+
+  ctx.restore();
+
+  ctx.save();
+
+  // Rahmenlinie
+  ctx.strokeStyle = "rgba(255,255,255,.90)";
+  ctx.lineWidth = 2;
+
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, 12);
+  ctx.stroke();
+
+  // ----------------------------------------------------------
+  // TITELLEISTE
+  // ----------------------------------------------------------
+
+  const titleHeight = 43;
+
+  const titleGradient = ctx.createLinearGradient(
+    x, y, x, y + titleHeight
+  );
+
+  titleGradient.addColorStop(0, "#F8FAFC");
+  titleGradient.addColorStop(1, "#D5DDE5");
+
+  ctx.fillStyle = titleGradient;
+
+  ctx.beginPath();
+  ctx.roundRect(
+    x + 1,
+    y + 1,
+    width - 2,
+    titleHeight,
+    10
+  );
+  ctx.fill();
+
+  ctx.fillStyle = "#56606B";
+  ctx.font = "600 13px Manrope, Arial";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+
+  ctx.fillText(
+    "camOu / YouTube",
+    x + 20,
+    y + titleHeight / 2
+  );
+
+  // Fensterpunkte
+  const dots = ["#8BC67C", "#E1C565", "#D98A8E"];
+
+  dots.forEach((color, i) => {
+
+    ctx.fillStyle = color;
+
+    ctx.beginPath();
+
+    ctx.arc(
+      x + width - 22 - i * 15,
+      y + titleHeight / 2,
+      4,
+      0,
+      Math.PI * 2
+    );
+
+    ctx.fill();
+
+  });
+
+  // ----------------------------------------------------------
+  // VIDEOFLÄCHE
+  // ----------------------------------------------------------
+
+// Videofläche im klassischen 16:9-Format
+const videoX = x + 14;
+const videoY = y + 55;
+
+const videoW = width - 28;
+const videoH = Math.round(videoW * 9 / 16);
+
+  // Schwarzer Videorahmen
+  ctx.fillStyle = "#101314";
+
+  ctx.fillRect(
+    videoX - 3,
+    videoY - 3,
+    videoW + 6,
+    videoH + 6
+  );
+
+  // Bild beschneiden
+  ctx.save();
+
+  ctx.beginPath();
+
+  ctx.rect(
+    videoX,
+    videoY,
+    videoW,
+    videoH
+  );
+
+  ctx.clip();
+
+  if (image && image.complete && image.naturalWidth > 0) {
+
+    // Echtes YouTube-Vorschaubild
+    cover(
+      ctx,
+      image,
+      videoX,
+      videoY,
+      videoW,
+      videoH
+    );
+
+  } else {
+
+    // Ersatzdarstellung, falls YouTube
+    // das Vorschaubild nicht bereitstellt.
+
+    const fallback = ctx.createLinearGradient(
+      videoX,
+      videoY,
+      videoX + videoW,
+      videoY + videoH
+    );
+
+    fallback.addColorStop(0, "#183B42");
+    fallback.addColorStop(.5, "#27565F");
+    fallback.addColorStop(1, "#101C22");
+
+    ctx.fillStyle = fallback;
+
+    ctx.fillRect(
+      videoX,
+      videoY,
+      videoW,
+      videoH
+    );
+
+    ctx.fillStyle = "rgba(255,255,255,.78)";
+    ctx.font = "500 23px Manrope, Arial";
+    ctx.textAlign = "center";
+
+ctx.fillText(
+  "YOUTUBE VIDEO",
+  videoX + videoW / 2,
+  videoY + 35
+);
+
+  }
+
+  // Dezente Abdunklung
+  const shade = ctx.createLinearGradient(
+    videoX,
+    videoY,
+    videoX,
+    videoY + videoH
+  );
+
+  shade.addColorStop(0, "rgba(0,0,0,.08)");
+  shade.addColorStop(.65, "rgba(0,0,0,0)");
+  shade.addColorStop(1, "rgba(0,0,0,.30)");
+
+  ctx.fillStyle = shade;
+
+  ctx.fillRect(
+    videoX,
+    videoY,
+    videoW,
+    videoH
+  );
+
+  ctx.restore();
+
+  // Play-Symbol
+  playButton(
+    ctx,
+    videoX + videoW / 2,
+    videoY + videoH / 2
+  );
+
+  // Untere Statusleiste
+  ctx.fillStyle = "#E8EDF2";
+
+  ctx.fillRect(
+    x + 1,
+    y + height - 34,
+    width - 2,
+    32
+  );
+
+  ctx.fillStyle = "#56606B";
+  ctx.font = "500 11px Manrope, Arial";
+  ctx.textAlign = "left";
+
+  ctx.fillText(
+    "Video abspielen ↗",
+    x + 22,
+    y + height - 17
+  );
+
+  ctx.textAlign = "right";
+
+  ctx.fillText(
+    "YOUTUBE",
+    x + width - 20,
+    y + height - 17
+  );
+
+  ctx.restore();
+
+  // Textur aktualisieren
+  texture.needsUpdate = true;
+  sceneNeedsRender = true;
+
+}
+
+
+// ------------------------------------------------------------
+// 4. YOUTUBE-VORSCHAUBILD LADEN
+// ------------------------------------------------------------
+
+const camouYouTubeThumbnail = new Image();
+
+camouYouTubeThumbnail.crossOrigin = "anonymous";
+
+camouYouTubeThumbnail.onload = () => {
+  camouDrawYouTubeWindow(camouYouTubeThumbnail);
+};
+
+camouYouTubeThumbnail.onerror = () => {
+  camouDrawYouTubeWindow(null);
+};
+
+// Zuerst Ersatzdarstellung aufbauen.
+camouDrawYouTubeWindow(null);
+
+// Danach das echte Vorschaubild laden.
+camouYouTubeThumbnail.src =
+  `https://img.youtube.com/vi/${CAMOU_YOUTUBE_ID}/hqdefault.jpg`;
+
+// ------------------------------------------------------------
+// 5. YOUTUBE PLAYER UND AUDIO-SYNCHRONISATION
+// ------------------------------------------------------------
+
+const youtubeModal = $("youtube-modal");
+const youtubePlayerHost = $("youtube-modal-player");
+const youtubeClose = $("youtube-modal-close");
+
+let youtubeOpen = false;
+let camouYouTubePlayer = null;
+let camouYouTubeApiPromise = null;
+
+if (youtubeModal) {
+  document.body.appendChild(youtubeModal);
+}
+
+
+// Hintergrundmusik gezielt steuern
+function camouSetYouTubeAudioSuppressed(suppressed) {
+
+  youtubeVideoPlaying = Boolean(suppressed);
+
+  if (youtubeVideoPlaying) {
+
+    // Laufende Lautstärke-Überblendungen abbrechen.
+    camouCancelAmbientFade();
+
+    // Hintergrundmusik sofort pausieren.
+    if (!camouAmbientAudio.paused) {
+      camouAmbientAudio.pause();
+    }
+
+    camouAmbientAudio.volume =
+      CAMOU_AMBIENT_BASE_VOLUME;
+
+  } else {
+
+    // Hintergrundmusik wieder aufnehmen.
+    // Die bestehende HOME-Video-Logik bleibt aktiv.
+    camouPlayAmbientIfPossible();
+
+  }
+}
+
+
+// YouTube IFrame API laden
+function camouLoadYouTubeAPI() {
+
+  if (window.YT && window.YT.Player) {
+    return Promise.resolve(window.YT);
+  }
+
+  if (camouYouTubeApiPromise) {
+    return camouYouTubeApiPromise;
+  }
+
+  camouYouTubeApiPromise = new Promise(
+    (resolve, reject) => {
+
+      const previousCallback =
+        window.onYouTubeIframeAPIReady;
+
+      window.onYouTubeIframeAPIReady = () => {
+
+        if (typeof previousCallback === "function") {
+          previousCallback();
+        }
+
+        resolve(window.YT);
+
+      };
+
+      let script = document.querySelector(
+        'script[src="https://www.youtube.com/iframe_api"]'
+      );
+
+      if (!script) {
+
+        script = document.createElement("script");
+
+        script.src =
+          "https://www.youtube.com/iframe_api";
+
+        script.async = true;
+
+        script.onerror = () => {
+          camouYouTubeApiPromise = null;
+          reject(new Error("YouTube API konnte nicht geladen werden."));
+        };
+
+        document.head.appendChild(script);
+
+      }
+
+    }
+  );
+
+  return camouYouTubeApiPromise;
+
+}
+
+
+// Player erzeugen
+async function camouEnsureYouTubePlayer() {
+
+  if (camouYouTubePlayer) {
+    return camouYouTubePlayer;
+  }
+
+  try {
+
+    await camouLoadYouTubeAPI();
+
+    if (!youtubeOpen || camouYouTubePlayer) {
+      return camouYouTubePlayer;
+    }
+
+    camouYouTubePlayer = new YT.Player(
+      "youtube-modal-player",
+      {
+        width: "100%",
+        height: "100%",
+
+        videoId: "X-5j2UTqLy0",
+
+        playerVars: {
+          autoplay: 1,
+          controls: 1,
+          rel: 0,
+          playsinline: 1,
+          enablejsapi: 1,
+          origin: window.location.origin
+        },
+
+        events: {
+
+          // Player bereit
+          onReady: event => {
+
+            if (youtubeOpen) {
+              event.target.playVideo();
+            }
+
+          },
+
+          // Tatsächlicher Wiedergabestatus
+          onStateChange: event => {
+
+            if (!window.YT) return;
+
+            const state = event.data;
+
+            if (state === YT.PlayerState.PLAYING) {
+
+              // Video läuft: Musik pausieren.
+              camouSetYouTubeAudioSuppressed(true);
+
+            } else if (
+              state === YT.PlayerState.PAUSED ||
+              state === YT.PlayerState.ENDED
+            ) {
+
+              // Video pausiert oder beendet:
+              // Hintergrundmusik wieder starten.
+              camouSetYouTubeAudioSuppressed(false);
+
+            }
+
+          },
+
+          // Fehler beim Abspielen
+          onError: event => {
+
+            console.error(
+              "CAMOU YouTube Player:",
+              event.data
+            );
+
+            camouSetYouTubeAudioSuppressed(false);
+
+          },
+
+          // Autoplay möglicherweise vom Browser blockiert
+          onAutoplayBlocked: () => {
+
+            console.info(
+              "CAMOU: Bitte die Wiedergabe im YouTube-Player starten."
+            );
+
+          }
+
+        }
+
+      }
+    );
+
+    return camouYouTubePlayer;
+
+  } catch (error) {
+
+    console.error(
+      "CAMOU YouTube API:",
+      error
+    );
+
+    camouSetYouTubeAudioSuppressed(false);
+
+  }
+
+}
+
+
+// ------------------------------------------------------------
+// 6. YOUTUBE FENSTER ÖFFNEN
+// ------------------------------------------------------------
+
+function openYouTubeModal() {
+
+  if (!youtubeModal || youtubeOpen) return;
+
+  youtubeOpen = true;
+
+  // Kugelbewegung stoppen.
+  velocityX = 0;
+  velocityY = 0;
+
+  isDragging = false;
+  menuAnimating = false;
+
+  pointers.clear();
+  pointerStart = null;
+
+  stage.classList.remove("dragging");
+
+  // Player-Fenster öffnen.
+  youtubeModal.hidden = false;
+  youtubeModal.style.display = "flex";
+
+  if (camouYouTubePlayer) {
+
+    // Bei erneutem Öffnen das Video von vorne starten.
+    camouYouTubePlayer.loadVideoById(
+      "X-5j2UTqLy0"
+    );
+
+  } else {
+
+    void camouEnsureYouTubePlayer();
+
+  }
+
+  youtubeClose?.focus({
+    preventScroll: true
+  });
+
+}
+
+
+// ------------------------------------------------------------
+// 7. YOUTUBE FENSTER SCHLIESSEN
+// ------------------------------------------------------------
+
+function closeYouTubeModal() {
+
+  if (!youtubeModal) return;
+
+  youtubeOpen = false;
+
+  // Player stoppen.
+  camouYouTubePlayer?.stopVideo();
+
+  // Hintergrundmusik wieder freigeben.
+  camouSetYouTubeAudioSuppressed(false);
+
+  youtubeModal.hidden = true;
+  youtubeModal.style.display = "none";
+
+}
+
+
+// X-Button
+youtubeClose?.addEventListener(
+  "click",
+  event => {
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    closeYouTubeModal();
+
+  }
+);
+
+
+// Hintergrund
+youtubeModal?.addEventListener(
+  "click",
+  event => {
+
+    if (
+      event.target === youtubeModal ||
+      event.target.closest?.("[data-close-youtube]")
+    ) {
+
+      closeYouTubeModal();
+
+    }
+
+  }
+);
+
+
+// Escape
+window.addEventListener(
+  "keydown",
+  event => {
+
+    if (
+      event.key === "Escape" &&
+      youtubeOpen
+    ) {
+
+      closeYouTubeModal();
+
+    }
+
+  }
+);
+
+// ------------------------------------------------------------
+// 8. KLICKERKENNUNG AUF DER GROSSEN KUGEL
+// ------------------------------------------------------------
+
+// Die bestehende Klickfunktion bleibt erhalten.
+// Das neue Fenster bekommt nur eine zusätzliche Prüfung.
+
+const camouPreviousGlobeClick = handleGlobeClick;
+
+handleGlobeClick = function(event) {
+
+  if (
+    camouWorldMode === "camou" &&
+    !camouWorldFlight
+  ) {
+
+    const point = texturePoint(event);
+
+    // Nur die sichtbare Videofensterfläche ist klickbar.
+    if (
+      point?.index === 6 &&
+      Math.abs(point.x) <= 430 &&
+      Math.abs(point.y) <= 280
+    ) {
+
+      openYouTubeModal();
+
+      return;
+
+    }
+
+  }
+
+  // Alle bisherigen Klickfunktionen unverändert weiterführen.
+  camouPreviousGlobeClick(event);
+
+};
+
+
+// ============================================================
+// ENDE CAMOU / YOUTUBE VIDEO-FENSTER
+// ============================================================
