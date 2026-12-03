@@ -1078,6 +1078,7 @@ let camouAmbientFadeFrame = null;
 let camouAmbientFadeActive = false;
 let camouAmbientFadeGeneration = 0;
 // YouTube-Wiedergabestatus
+let youtubeOpen = false;
 let youtubeVideoPlaying = false;
 
 function camouCancelAmbientFade() {
@@ -1141,12 +1142,14 @@ function camouFadeAmbientForVideo() {
 
 function camouPlayAmbientIfPossible() {
   // Sobald das Video pausiert wird, sofort mit normalem Pegel weiter.
-  if (
-  youtubeVideoPlaying ||
-  homeVideoStarting ||
-  !homeVideo.paused ||
-  document.hidden
+if (
+    youtubeOpen ||
+    youtubeVideoPlaying ||
+    homeVideoStarting ||
+    !homeVideo.paused ||
+    document.hidden
 ) return;
+
   camouCancelAmbientFade();
   camouAmbientAudio.volume = CAMOU_AMBIENT_BASE_VOLUME;
   if (!camouAmbientAudio.paused) return;
@@ -1501,6 +1504,9 @@ function registerMotion(delta) {
 }
 
 function onOrientation(event) {
+
+  if (!sensorOptIn) return;
+
   const now = performance.now();
 
   const alpha = event.alpha;
@@ -1576,8 +1582,11 @@ window.addEventListener(
 
 window.addEventListener(
   "devicemotion",
-  event => {
-    const now = performance.now();
+event => {
+
+  if (!sensorOptIn) return;
+
+  const now = performance.now();
 
     if (now - orientationLastAt < 450) return;
 
@@ -4066,13 +4075,17 @@ if (pointers.size >= 2) {
   if (
     camouWorldMode === "planet" &&
     !camouWorldFlight
-  ) {
-    camouExploreRoll = wrapAngle(
-      camouExploreRoll - delta
-    );
-  } else {
+) {
+
+    // Zweiten Planeten direkt drehen
+    camouRollExplorePlanet(-delta);
+
+} else {
+
+    // Hauptkugel unverändert
     camera.rotation.z += delta;
-  }
+
+}
 
   // Winkel für nächste Bewegung speichern
   pinchAngle = currentAngle;
@@ -4103,25 +4116,19 @@ if (pointers.size >= 2) {
 
 // Kameraneigung bei manueller Drehung berücksichtigen
 
-const roll =
-  camera.rotation.z +
-  (
-    camouWorldMode === "planet"
-      ? camouExploreRoll
-      : 0
-  );
-
+const roll = camera.rotation.z;
 
 const cosRoll = Math.cos(roll);
 const sinRoll = Math.sin(roll);
 
-// Mausbewegung in die gedrehte Ansicht umrechnen
-const horizontal =
-  dx * cosRoll + dy * sinRoll;
+const horizontal = camouWorldMode === "planet"
+    ? dx
+    : dx * cosRoll + dy * sinRoll;
 
-const vertical =
-  dy * cosRoll - dx * sinRoll;
-
+const vertical = camouWorldMode === "planet"
+    ? dy
+    : dy * cosRoll - dx * sinRoll;
+     
 // Etwas feinfühligere Steuerung
 const sensitivity = CONFIG.dragSpeed * 0.80;
 
@@ -4135,13 +4142,17 @@ const horizontalDirection =
   camouHorizontalDirection();
 
 if (camouWorldMode === "planet") {
-  camouExploreY += mx * horizontalDirection;
-  camouExploreX += my;
 
-  sceneNeedsRender = true;
+    // Zweiten Planeten direkt und gleichmässig drehen.
+    // Keine zusätzliche Richtungsumkehr.
+    camouRotateExplorePlanet(mx, my);
+
 } else {
-  rotationY += mx * horizontalDirection;
-  rotationX += my;
+
+    // Hauptkugel unverändert
+    rotationY += mx * horizontalDirection;
+    rotationX += my;
+
 }
 
 // Geschwindigkeit in Bildschirmrichtung
@@ -4234,6 +4245,7 @@ stage.addEventListener(
   releasePointer
 );
 
+
 /* =========================================
    TASTATUR
 ========================================= */
@@ -4241,6 +4253,8 @@ stage.addEventListener(
 window.addEventListener(
   "keydown",
   event => {
+
+    // Escape: Modale Fenster schliessen
     if (event.key === "Escape") {
       if (contactOpen) {
         closeContactModal();
@@ -4251,7 +4265,7 @@ window.addEventListener(
       return;
     }
 
-    if (spotifyOpen || contactOpen) return;
+    if (spotifyOpen || contactOpen || youtubeOpen) return;
 
     if (
       ["INPUT", "TEXTAREA", "SELECT"].includes(
@@ -4259,54 +4273,92 @@ window.addEventListener(
       )
     ) return;
 
-    
-if (camouWorldFlight) return;
+    // Während eines Planetenflugs keine Steuerung
+    if (camouWorldFlight) return;
 
-if (event.key === "ArrowRight") {
-  event.preventDefault();
+    // -----------------------------------------
+    // PFEIL RECHTS
+    // -----------------------------------------
 
-  if (camouWorldMode === "planet") {
-    camouExploreY += 0.25 * camouHorizontalDirection();
-    sceneNeedsRender = true;
-  } else {
-    goToSection(currentIndex() + 1);
-  }
-}
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
 
-if (event.key === "ArrowLeft") {
-  event.preventDefault();
+      if (camouWorldMode === "planet") {
 
-  if (camouWorldMode === "planet") {
-    camouExploreY -= 0.25 * camouHorizontalDirection();
-    sceneNeedsRender = true;
-  } else {
-    goToSection(currentIndex() - 1);
-  }
-}
+        camouRotateExplorePlanet(0.25, 0);
 
-if (event.key === "ArrowUp") {
-  event.preventDefault();
+      } else {
 
-  if (camouWorldMode === "planet") {
-    camouExploreX -= 0.25;
-  } else {
-    rotationX -= 0.25;
-  }
+        // Hauptkugel unverändert
+        goToSection(currentIndex() + 1);
 
-  sceneNeedsRender = true;
-}
+      }
+    }
 
-if (event.key === "ArrowDown") {
-  event.preventDefault();
+    // -----------------------------------------
+    // PFEIL LINKS
+    // -----------------------------------------
 
-  if (camouWorldMode === "planet") {
-    camouExploreX += 0.25;
-  } else {
-    rotationX += 0.25;
-  }
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
 
-  sceneNeedsRender = true;
-}
+      if (camouWorldMode === "planet") {
+
+        camouRotateExplorePlanet(-0.25, 0);
+
+      } else {
+
+        // Hauptkugel unverändert
+        goToSection(currentIndex() - 1);
+
+      }
+    }
+
+    // -----------------------------------------
+    // PFEIL OBEN
+    // -----------------------------------------
+
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+
+      if (camouWorldMode === "planet") {
+
+        camouRotateExplorePlanet(0, -0.25);
+
+      } else {
+
+        // Hauptkugel unverändert
+        rotationX -= 0.25;
+
+      }
+
+      sceneNeedsRender = true;
+    }
+
+    // -----------------------------------------
+    // PFEIL UNTEN
+    // -----------------------------------------
+
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+
+      if (camouWorldMode === "planet") {
+
+        camouRotateExplorePlanet(0, 0.25);
+
+      } else {
+
+        // Hauptkugel unverändert
+        rotationX += 0.25;
+
+      }
+
+      sceneNeedsRender = true;
+    }
+
+    // -----------------------------------------
+    // ZOOM
+    // -----------------------------------------
 
     if (
       event.key === "+" ||
@@ -4322,76 +4374,100 @@ if (event.key === "ArrowDown") {
     if (event.key === "0") {
       setZoom(defaultZoom);
     }
+
   }
 );
+
 
 /* =========================================
    ANIMATION
 ========================================= */
 
 let lastShownSensorMode = "";
+const camouProjectYawAxis = new THREE.Vector3(0, 1, 0);
+const camouProjectYawQuat = new THREE.Quaternion();
 
-const camouProjectYawAxis =
-  new THREE.Vector3(0, 1, 0);
+/* =========================================
+   PROJEKTPLANET / FREIE 3D-ROTATION
+========================================= */
 
-const camouProjectYawQuat =
-  new THREE.Quaternion();
+// Aktuelle Ausrichtung des zweiten Planeten
+const camouExploreQuaternion = new THREE.Quaternion();
 
- 
-// Freie Erkundung des Projektplaneten.
-let camouExploreX = 0;
-let camouExploreY = 0;
-let camouExploreRoll = 0;
+// Bildschirmachsen
+const camouExploreAxisX = new THREE.Vector3(1, 0, 0);
+const camouExploreAxisY = new THREE.Vector3(0, 1, 0);
+const camouExploreAxisZ = new THREE.Vector3(0, 0, 1);
 
-const camouExploreRollAxis =
-  new THREE.Vector3(0, 0, 1);
+// Temporäre Quaternionen
+const camouExploreStepX = new THREE.Quaternion();
+const camouExploreStepY = new THREE.Quaternion();
+const camouExploreStepZ = new THREE.Quaternion();
 
-const camouExploreRollQuaternion =
-  new THREE.Quaternion();
+function camouRotateExplorePlanet(dx, dy) {
 
-const camouExploreEuler =
-  new THREE.Euler(0, 0, 0, "XYZ");
+    // Horizontale Mausbewegung
+    camouExploreStepY.setFromAxisAngle(
+        camouExploreAxisY,
+        dx
+    );
 
-const camouExploreQuaternion =
-  new THREE.Quaternion();
+    // Vertikale Mausbewegung
+    camouExploreStepX.setFromAxisAngle(
+        camouExploreAxisX,
+        dy
+    );
+
+    // Neue Rotation direkt übernehmen
+    camouExploreQuaternion
+        .premultiply(camouExploreStepY)
+        .premultiply(camouExploreStepX)
+        .normalize();
+
+    sceneNeedsRender = true;
+}
+
+function camouRollExplorePlanet(angle) {
+
+    camouExploreStepZ.setFromAxisAngle(
+        camouExploreAxisZ,
+        angle
+    );
+
+    camouExploreQuaternion
+        .premultiply(camouExploreStepZ)
+        .normalize();
+
+    sceneNeedsRender = true;
+}
 
 function camouGetExploreQuaternion() {
-  camouExploreEuler.set(
-    camouExploreX,
-    camouExploreY,
-    0
-  );
-
-  camouExploreQuaternion.setFromEuler(
-    camouExploreEuler
-  );
-
-  camouExploreRollQuaternion.setFromAxisAngle(
-    camouExploreRollAxis,
-    camouExploreRoll
-  );
-
-  // Die Zwei-Finger-Drehung mit der
-  // freien Planetendrehung kombinieren.
-  return camouExploreQuaternion.premultiply(
-    camouExploreRollQuaternion
-  );
+    return camouExploreQuaternion;
 }
+
 
 
 function camouHorizontalDirection() {
-  const tilt = camouWorldMode === "planet"
-    ? camouExploreX
-    : rotationX;
 
-  // Horizontale Richtung nach
-  // einer Ueberkopf-Drehung korrigieren.
-  return Math.cos(tilt) < 0 ? -1 : 1;
+  // Diese Richtungskorrektur gilt nur
+  // für die Hauptkugel.
+
+  return Math.cos(rotationX) < 0 ? -1 : 1;
+
 }
-
+let camouLastAnimationTime = null;
 function animate(now = 0) {
   requestAnimationFrame(animate);
+const frameDelta = camouLastAnimationTime === null
+  ? 16.67
+  : Math.min(50, Math.max(1, now - camouLastAnimationTime));
 
+camouLastAnimationTime = now;
+
+const frictionFactor = Math.pow(
+  CONFIG.friction,
+  frameDelta / 16.67
+);
   if (camouWorldFlight) camouUpdateWorldFlight(now);
 
   /* NAVIGATION – DREI PHASEN */
@@ -4488,38 +4564,44 @@ function animate(now = 0) {
         camouNavPhase = "idle";
       }
     }
-
      
+
 } else if (!isDragging && !camouWorldFlight) {
-  const horizontalDirection =
-    camouHorizontalDirection();
 
-  if (camouWorldMode === "planet") {
-    camouExploreY +=
-      velocityY * horizontalDirection;
+    const horizontalDirection =
+        camouHorizontalDirection();
 
-    camouExploreX += velocityX;
+    // Drehbewegung an die vergangene Zeit anpassen.
+    const frameFactor = frameDelta / 16.67;
 
-    if (velocityX !== 0 || velocityY !== 0) {
-      sceneNeedsRender = true;
+    if (camouWorldMode === "planet") {
+
+        if (velocityX !== 0 || velocityY !== 0) {
+            camouRotateExplorePlanet(
+                velocityY * frameFactor,
+                velocityX * frameFactor
+            );
+        }
+
+    } else {
+
+        rotationY +=
+            velocityY * horizontalDirection * frameFactor;
+
+        rotationX += velocityX * frameFactor;
     }
-  } else {
-    rotationY +=
-      velocityY * horizontalDirection;
 
-    rotationX += velocityX;
-  }
+    velocityY *= frictionFactor;
+    velocityX *= frictionFactor;
 
-  velocityY *= CONFIG.friction;
-  velocityX *= CONFIG.friction;
 
-  if (Math.abs(velocityY) < 0.00004) {
-    velocityY = 0;
-  }
+    if (Math.abs(velocityY) < 0.00004) {
+        velocityY = 0;
+    }
 
-  if (Math.abs(velocityX) < 0.00004) {
-    velocityX = 0;
-  }
+    if (Math.abs(velocityX) < 0.00004) {
+        velocityX = 0;
+    }
 }
 
     globeGroup.rotation.set(
@@ -6497,9 +6579,7 @@ rotationX = camouPortalView.x;
 rotationY = camouPortalView.y;
 camera.rotation.z = camouPortalView.roll;
 
-camouExploreX = 0;
-camouExploreY = 0;
-camouExploreRoll = 0;
+camouExploreQuaternion.identity();
      
 camouWorldMode = "planet";
 camouSetSecondProjectInfo();
@@ -7431,7 +7511,6 @@ const youtubeModal = $("youtube-modal");
 const youtubePlayerHost = $("youtube-modal-player");
 const youtubeClose = $("youtube-modal-close");
 
-let youtubeOpen = false;
 let camouYouTubePlayer = null;
 let camouYouTubeApiPromise = null;
 
@@ -7644,6 +7723,17 @@ function openYouTubeModal() {
   if (!youtubeModal || youtubeOpen) return;
 
   youtubeOpen = true;
+// Während des Öffnens keine Hintergrundmusik abspielen.
+camouSetYouTubeAudioSuppressed(true);
+   
+  // HOME-Video beim Öffnen von YouTube pausieren.
+  if (!homeVideo.paused) {
+    homeVideo.pause();
+    homeVideoPlaying = false;
+    stopHomeVideoFrameUpdates();
+    updateHomeVideoFrame();
+  }
+
 
   // Kugelbewegung stoppen.
   velocityX = 0;
@@ -7771,14 +7861,16 @@ handleGlobeClick = function(event) {
     const point = texturePoint(event);
 
     // Nur die sichtbare Videofensterfläche ist klickbar.
-    if (
-      point?.index === 6 &&
-      Math.abs(point.x) <= 430 &&
-      Math.abs(point.y) <= 280
-    ) {
+
+if (
+  point?.index === 6 &&
+  point.x >= -425 &&
+  point.x <= 101 &&
+  point.y >= -275 &&
+  point.y <= 115
+) {
 
       openYouTubeModal();
-
       return;
 
     }
