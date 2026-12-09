@@ -1071,9 +1071,12 @@ let lastVideoFallbackPaint = 0;
 const CAMOU_AMBIENT_BASE_VOLUME = 0.30;
 const CAMOU_AMBIENT_FADE_MS = 2000;
 const CAMOU_WIND_BASE_VOLUME = 0.30;
+// Beim Hinflug noch 3 Sekunden weiterlaufen: 100 % -> 30 % des Hauptpegelwerts.
+const CAMOU_PLANET_AMBIENT_FADE_MS = 3000;
+const CAMOU_PLANET_AMBIENT_END_RATIO = 0.30;
 
-// Genau eine der beiden Klangwelten spielt. Der Zustand ist bereits vor
-// der spaeter angelegten 3D-Projektplaneten-Variable verfuegbar.
+// Beim Anflug ueberlappen die zwei Klangwelten kurz fuer 3 Sekunden.
+// Danach spielt nur noch der zur aktuellen Welt gehoerende Loop.
 let camouSoundscapeMode = "main"; // main | planet
 
 const camouAmbientAudio = new Audio(ASSETS.ambientLoop);
@@ -1090,6 +1093,10 @@ let camouAmbientGestureSeen = false;
 let camouAmbientFadeFrame = null;
 let camouAmbientFadeActive = false;
 let camouAmbientFadeGeneration = 0;
+// Unabhaengiger Uebergang beim Wechsel zum zweiten Planeten.
+let camouPlanetAmbientFadeFrame = null;
+let camouPlanetAmbientFadeGeneration = 0;
+let camouPlanetAmbientFadeActive = false;
 let camouFeatherTeaserActive = false; // Im zweiten Projektplanet-Block verwendet.
 // YouTube-Wiedergabestatus
 let youtubeOpen = false;
@@ -1106,12 +1113,68 @@ function camouCancelAmbientFade() {
   }
 }
 
+function camouCancelPlanetAmbientFade() {
+  // Veraltete Animationen duerfen nach Rueckflug / Teaser / Tabwechsel
+  // den Audiostatus nicht mehr veraendern.
+  camouPlanetAmbientFadeGeneration++;
+  camouPlanetAmbientFadeActive = false;
+  if (camouPlanetAmbientFadeFrame !== null) {
+    cancelAnimationFrame(camouPlanetAmbientFadeFrame);
+    camouPlanetAmbientFadeFrame = null;
+  }
+}
+
 function camouPauseAmbientLoop() {
-  // Harte Pause nur beim Tab-Wechsel; nicht beim Videostart.
-  // Die Wiedergabeposition des MP3-Loops bleibt erhalten.
+  // Sofortiges Pausieren bleibt fuer Teaser, Video-/YouTube-Sperren und
+  // versteckte Tabs erhalten; der Planetwechsel nutzt separat einen Fade.
+  camouCancelPlanetAmbientFade();
   camouCancelAmbientFade();
   if (!camouAmbientAudio.paused) camouAmbientAudio.pause();
   camouAmbientAudio.volume = CAMOU_AMBIENT_BASE_VOLUME;
+}
+
+function camouFadeMainLoopForPlanet() {
+  // Der Hauptloop spielt waehrend des Hinflugs 3 s weiter.
+  // In dieser Zeit sinkt sein Pegel sanft auf 30 % des NORMALEN Pegels
+  // (0.30 -> 0.09). Danach wird er pausiert, nicht zurueckgespult.
+  camouCancelPlanetAmbientFade();
+  camouCancelAmbientFade();
+  if (camouAmbientAudio.paused || document.hidden ||
+      camouFeatherTeaserActive || youtubeOpen || youtubeVideoPlaying ||
+      !homeVideo.paused) {
+    camouPauseAmbientLoop();
+    return;
+  }
+
+  camouPlanetAmbientFadeActive = true;
+  const generation = camouPlanetAmbientFadeGeneration;
+  const startedAt = performance.now();
+  const initialVolume = camouAmbientAudio.volume;
+  const endVolume = CAMOU_AMBIENT_BASE_VOLUME * CAMOU_PLANET_AMBIENT_END_RATIO;
+
+  const tick = now => {
+    if (generation !== camouPlanetAmbientFadeGeneration) return;
+    if (camouSoundscapeMode !== "planet" || document.hidden ||
+        camouFeatherTeaserActive || youtubeOpen || youtubeVideoPlaying ||
+        !homeVideo.paused) {
+      camouPauseAmbientLoop();
+      return;
+    }
+
+    const t = clamp((now - startedAt) / CAMOU_PLANET_AMBIENT_FADE_MS, 0, 1);
+    camouAmbientAudio.volume = lerp(initialVolume, endVolume, smooth(t));
+
+    if (t < 1) {
+      camouPlanetAmbientFadeFrame = requestAnimationFrame(tick);
+    } else {
+      camouPlanetAmbientFadeFrame = null;
+      camouPlanetAmbientFadeActive = false;
+      camouAmbientAudio.pause();
+      camouAmbientAudio.volume = CAMOU_AMBIENT_BASE_VOLUME;
+    }
+  };
+
+  camouPlanetAmbientFadeFrame = requestAnimationFrame(tick);
 }
 
 function camouFadeAmbientForVideo() {
@@ -1167,6 +1230,7 @@ if (
     document.hidden
 ) return;
 
+  camouCancelPlanetAmbientFade();
   camouCancelAmbientFade();
   camouAmbientAudio.volume = CAMOU_AMBIENT_BASE_VOLUME;
   if (!camouAmbientAudio.paused) return;
@@ -1176,9 +1240,9 @@ if (
     if (attempt && typeof attempt.catch === "function") {
       attempt.then(() => {
         // Verhindert verspaetete Playback-Aufloesung nach einem Planetenwechsel.
-        if (camouSoundscapeMode !== "main" || camouFeatherTeaserActive ||
-            youtubeOpen || youtubeVideoPlaying || document.hidden ||
-            !homeVideo.paused) camouAmbientAudio.pause();
+        if ((camouSoundscapeMode !== "main" && !camouPlanetAmbientFadeActive) ||
+            camouFeatherTeaserActive || youtubeOpen || youtubeVideoPlaying ||
+            document.hidden || !homeVideo.paused) camouAmbientAudio.pause();
       }).catch(error => {
         if (error?.name !== "NotAllowedError" && error?.name !== "AbortError") {
           console.warn("CAMOU Hintergrundmusik:", error);
@@ -1228,7 +1292,9 @@ function camouPlayWindIfPossible() {
 
 function camouPlaySelectedAmbientIfPossible() {
   if (camouSoundscapeMode === "planet") {
-    camouPauseAmbientLoop();
+    // Andere Audio-Events (Pointerup, Pause, Sichtbarkeit) duerfen den
+    // dreisekündigen Hauptloop-Uebergang nicht vorzeitig abschneiden.
+    if (!camouPlanetAmbientFadeActive) camouPauseAmbientLoop();
     camouPlayWindIfPossible();
   } else {
     camouPauseWindLoop();
@@ -1238,6 +1304,7 @@ function camouPlaySelectedAmbientIfPossible() {
 
 function camouSwitchSoundscape(mode) {
   if (mode !== "main" && mode !== "planet") return;
+  const previousMode = camouSoundscapeMode;
   camouSoundscapeMode = mode;
   // Ein noch laufendes HOME-Video darf die Wind-Klangwelt nicht blockieren.
   if (mode === "planet" && (homeVideoStarting || !homeVideo.paused)) {
@@ -1250,8 +1317,23 @@ function camouSwitchSoundscape(mode) {
   // Der Portal-Klick ist eine echte Nutzeraktion und darf den neuen Loop
   // direkt starten. Kein vorzeitiger Wechsel beim Laden der Webseite.
   camouAmbientGestureSeen = true;
-  camouPauseBothAmbientLoops();
-  camouPlaySelectedAmbientIfPossible();
+  if (mode === "planet") {
+    // Nur bei einem echten Hinwechsel aus der Hauptwelt ausklingen lassen.
+    // Falls der Hauptloop wegen eines Videos bereits pausiert ist, laeuft
+    // wie bisher sofort allein die Windmusik.
+    if (previousMode === "main" && !camouAmbientAudio.paused &&
+        !camouFeatherTeaserActive && !document.hidden &&
+        !youtubeOpen && !youtubeVideoPlaying && homeVideo.paused) {
+      camouFadeMainLoopForPlanet();
+    } else if (!camouPlanetAmbientFadeActive) {
+      camouPauseAmbientLoop();
+    }
+    camouPlayWindIfPossible();
+  } else {
+    camouCancelPlanetAmbientFade();
+    camouPauseWindLoop();
+    camouPlayAmbientIfPossible();
+  }
 }
 
 function camouStartAmbientAfterInteraction() {
@@ -6099,6 +6181,9 @@ const camouFeatherRollQuaternion = new THREE.Quaternion();
 const camouFeatherFlutterQuaternion = new THREE.Quaternion();
 const camouFeatherScratchB = new THREE.Vector3();
 const camouFeatherScratchC = new THREE.Vector3();
+// Leicht seitliche, zufaellige Kruemmung statt mechanisch gerader Windbahn.
+const camouFeatherWindSideAxis = new THREE.Vector3();
+let camouFeatherWindSideAmount = 0;
 
 const camouFeatherReducedMotion = window.matchMedia(
   "(prefers-reduced-motion: reduce)"
@@ -6305,14 +6390,18 @@ function camouFeatherStartDrift(now) {
   camouFeatherFrom.copy(camouFeatherDirection);
   camouFeatherTo.copy(camouFeatherNewDirection());
   camouFeatherAngleFrom = camouFeatherAngle;
-  // Schneller Wirbel: zufaellige 1-2 volle Umdrehungen pro Stoss.
+  // 1-2 volle, nun langsamer ablaufende Umdrehungen pro Windstoss.
   camouFeatherAngleTo = camouFeatherAngleFrom +
     (Math.random() < 0.5 ? -1 : 1) * camouFeatherRandom(Math.PI * 2, Math.PI * 4);
+  // Winzige S-Kurve quer zur Hauptbahn wie bei einer echten Feder.
+  camouFeatherWindSideAxis.crossVectors(camouFeatherFrom, camouFeatherTo).normalize();
+  camouFeatherWindSideAmount = camouFeatherRandom(-0.065, 0.065);
   camouFeatherDriftStart = now;
-  // Ein kurzer, kraeftiger Stoss; die 1-3 s bleiben die Ruheintervalle.
+  // Organischer Windimpuls statt sehr kurzen 280-750-ms-Spruengen.
+  // Die gewuenschten 1-3 Sekunden Ruhe zwischen den Stoessen bleiben.
   camouFeatherDriftDuration = camouFeatherReducedMotion
-    ? camouFeatherRandom(700, 1100)
-    : camouFeatherRandom(280, 750);
+    ? camouFeatherRandom(1800, 2600)
+    : camouFeatherRandom(1000, 1700);
   camouFeatherState = "drift";
 }
 
@@ -6385,11 +6474,16 @@ function camouUpdateFeather(now) {
     const t = clamp(
       (now - camouFeatherDriftStart) / camouFeatherDriftDuration, 0, 1
     );
-    // Windstoss startet ruckartig (schneller Angriff), klingt dann aus.
-    const easing = 1 - Math.pow(1 - t, 4.5);
-    camouFeatherDirection.lerpVectors(camouFeatherFrom, camouFeatherTo, easing).normalize();
+    // Sanftes Anheben, gleichmaessiges Verwehen und langsames Absetzen.
+    // Kein abrupter Hochgeschwindigkeits-Start mehr.
+    const easing = smooth(t);
+    camouFeatherDirection
+      .lerpVectors(camouFeatherFrom, camouFeatherTo, easing)
+      .addScaledVector(camouFeatherWindSideAxis,
+        Math.sin(Math.PI * t) * camouFeatherWindSideAmount)
+      .normalize();
     camouFeatherAngle = lerp(camouFeatherAngleFrom, camouFeatherAngleTo, easing);
-    camouFeatherPlace(now, Math.sin(Math.PI * t) * 0.11);
+    camouFeatherPlace(now, Math.sin(Math.PI * t) * 0.09);
     if (t >= 1) {
       camouFeatherDirection.copy(camouFeatherTo);
       camouFeatherAngle %= 2 * Math.PI;
@@ -6967,8 +7061,8 @@ function camouFlyToWorld(world, sectionIndex = 0) {
   stage.classList.remove("dragging");
 
   if (world === "planet") {
-    // Schon beim Aufrufen des zweiten Planeten main-Loop unterbrechen.
-    // Im weiteren Flug spielt ausschliesslich windigecamou.mp3.
+    // Beim Aufrufen des zweiten Planeten blendet der Hauptloop 3 s aus.
+    // Die Windmusik uebernimmt; nach dem Uebergang spielt nur sie.
     camouSwitchSoundscape("planet");
     // Exakte Ausgangsansicht von SCHAU REIN.
     camouPortalView = {
