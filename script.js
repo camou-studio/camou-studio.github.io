@@ -31,6 +31,7 @@ const ASSETS = {
   home: new URL("./assets/hero.jpg", import.meta.url).href,
   homeVideo: new URL("./assets/test.mp4", import.meta.url).href,
   ambientLoop: new URL("./assets/camouloop.mp3", import.meta.url).href,
+  windLoop: new URL("./assets/windigecamou.mp3", import.meta.url).href,
   feather: new URL("./assets/federb3nn3t.png", import.meta.url).href,
   featherTeaser: new URL("./assets/einjungeundderwindteaserwebseite.mp3", import.meta.url).href,
   music: new URL("./assets/release.jpg", import.meta.url).href,
@@ -1069,11 +1070,21 @@ let lastVideoFallbackPaint = 0;
 
 const CAMOU_AMBIENT_BASE_VOLUME = 0.30;
 const CAMOU_AMBIENT_FADE_MS = 2000;
+const CAMOU_WIND_BASE_VOLUME = 0.30;
+
+// Genau eine der beiden Klangwelten spielt. Der Zustand ist bereits vor
+// der spaeter angelegten 3D-Projektplaneten-Variable verfuegbar.
+let camouSoundscapeMode = "main"; // main | planet
 
 const camouAmbientAudio = new Audio(ASSETS.ambientLoop);
 camouAmbientAudio.loop = true;
 camouAmbientAudio.preload = "auto";
 camouAmbientAudio.volume = CAMOU_AMBIENT_BASE_VOLUME;
+
+const camouWindAudio = new Audio(ASSETS.windLoop);
+camouWindAudio.loop = true;
+camouWindAudio.preload = "auto";
+camouWindAudio.volume = CAMOU_WIND_BASE_VOLUME;
 
 let camouAmbientGestureSeen = false;
 let camouAmbientFadeFrame = null;
@@ -1144,8 +1155,10 @@ function camouFadeAmbientForVideo() {
 }
 
 function camouPlayAmbientIfPossible() {
-  // Sobald das Video pausiert wird, sofort mit normalem Pegel weiter.
+  // Haupt-Loop darf weder auf dem zweiten Planeten noch waehrend des
+  // HOME-Videos, YouTube-Fensters oder Feder-Teasers laufen.
 if (
+    camouSoundscapeMode !== "main" ||
     youtubeOpen ||
     youtubeVideoPlaying ||
     homeVideoStarting ||
@@ -1161,10 +1174,13 @@ if (
   try {
     const attempt = camouAmbientAudio.play();
     if (attempt && typeof attempt.catch === "function") {
-      // Automatische Wiedergabe ist ohne Browser-Freigabe oft untersagt.
-      attempt.catch(error => {
-        if (error?.name !== "NotAllowedError" &&
-            error?.name !== "AbortError") {
+      attempt.then(() => {
+        // Verhindert verspaetete Playback-Aufloesung nach einem Planetenwechsel.
+        if (camouSoundscapeMode !== "main" || camouFeatherTeaserActive ||
+            youtubeOpen || youtubeVideoPlaying || document.hidden ||
+            !homeVideo.paused) camouAmbientAudio.pause();
+      }).catch(error => {
+        if (error?.name !== "NotAllowedError" && error?.name !== "AbortError") {
           console.warn("CAMOU Hintergrundmusik:", error);
         }
       });
@@ -1174,9 +1190,73 @@ if (
   }
 }
 
+function camouPauseWindLoop() {
+  if (!camouWindAudio.paused) camouWindAudio.pause();
+  camouWindAudio.volume = CAMOU_WIND_BASE_VOLUME;
+}
+
+function camouPauseBothAmbientLoops() {
+  camouPauseAmbientLoop();
+  camouPauseWindLoop();
+}
+
+function camouPlayWindIfPossible() {
+  if (camouSoundscapeMode !== "planet" || !camouAmbientGestureSeen ||
+      camouFeatherTeaserActive || youtubeOpen || youtubeVideoPlaying ||
+      homeVideoStarting || !homeVideo.paused || document.hidden) return;
+  if (!camouWindAudio.paused) return;
+  camouWindAudio.volume = CAMOU_WIND_BASE_VOLUME;
+  try {
+    const attempt = camouWindAudio.play();
+    if (attempt && typeof attempt.catch === "function") {
+      attempt.then(() => {
+        // Ein alter, asynchroner Play-Aufruf darf keinen zweiten Sound starten.
+        if (camouSoundscapeMode !== "planet" || camouFeatherTeaserActive ||
+            youtubeOpen || youtubeVideoPlaying || document.hidden) {
+          camouPauseWindLoop();
+        }
+      }).catch(error => {
+        if (error?.name !== "NotAllowedError" && error?.name !== "AbortError") {
+          console.warn("camOu: Wind-Hintergrundmusik:", error);
+        }
+      });
+    }
+  } catch (error) {
+    console.warn("camOu: Wind-Hintergrundmusik:", error);
+  }
+}
+
+function camouPlaySelectedAmbientIfPossible() {
+  if (camouSoundscapeMode === "planet") {
+    camouPauseAmbientLoop();
+    camouPlayWindIfPossible();
+  } else {
+    camouPauseWindLoop();
+    camouPlayAmbientIfPossible();
+  }
+}
+
+function camouSwitchSoundscape(mode) {
+  if (mode !== "main" && mode !== "planet") return;
+  camouSoundscapeMode = mode;
+  // Ein noch laufendes HOME-Video darf die Wind-Klangwelt nicht blockieren.
+  if (mode === "planet" && (homeVideoStarting || !homeVideo.paused)) {
+    homeVideo.pause();
+    homeVideoStarting = false;
+    homeVideoPlaying = false;
+    stopHomeVideoFrameUpdates();
+    updateHomeVideoFrame();
+  }
+  // Der Portal-Klick ist eine echte Nutzeraktion und darf den neuen Loop
+  // direkt starten. Kein vorzeitiger Wechsel beim Laden der Webseite.
+  camouAmbientGestureSeen = true;
+  camouPauseBothAmbientLoops();
+  camouPlaySelectedAmbientIfPossible();
+}
+
 function camouStartAmbientAfterInteraction() {
   camouAmbientGestureSeen = true;
-  camouPlayAmbientIfPossible();
+  camouPlaySelectedAmbientIfPossible();
 }
 
 // Der Loop beginnt beim ersten vom Browser zugelassenen Nutzerkontakt.
@@ -1192,17 +1272,17 @@ document.addEventListener("keydown", event => {
 // Erst bei tatsaechlicher Videowiedergabe ausblenden, nicht beim Puffern.
 homeVideo.addEventListener("playing", camouFadeAmbientForVideo);
 homeVideo.addEventListener("pause", () => {
-  // Auch nach vollstaendigem Fade-out den zuvor pausierten Loop fortsetzen.
-  camouPlayAmbientIfPossible();
+  // Denjenigen Loop fortsetzen, der zum aktuell sichtbaren Planeten gehoert.
+  camouPlaySelectedAmbientIfPossible();
 });
 homeVideo.addEventListener("ended", () => {
-  camouPlayAmbientIfPossible();
+  camouPlaySelectedAmbientIfPossible();
 });
 
-// In Hintergrund-Tabs pausieren; beim Zurueckwechsel nur ohne Video starten.
+// Beim Verlassen des Tabs werden immer beide Audio-Loops pausiert.
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) camouPauseAmbientLoop();
-  else if (camouAmbientGestureSeen) camouPlayAmbientIfPossible();
+  if (document.hidden) camouPauseBothAmbientLoops();
+  else if (camouAmbientGestureSeen) camouPlaySelectedAmbientIfPossible();
 });
 
 camouPlayAmbientIfPossible();
@@ -2304,10 +2384,10 @@ function camouCRTDrawWarpedImage(ctx, image, x, y, w, h) {
 // Nur Anzeigenamen. Die Bilddateien im assets-Ordner bleiben JPGs.
 const CAMOU_VISUAL_DISPLAY_NAMES = [
   "ich_habe_schmerzen420.png",
-  "untitl3d_l1nk.png"
+  "guteneuelinkja.png"
 ];
 const CAMOU_VISUAL_LINK_URL =
-  "https://untitled.stream/invite/qLHAwMqU2UFsojmx0cOQT";
+  "https://open.spotify.com/intl-de/album/1KEJxTAo5ruB9cOQ7Ys1hR?si=MQwYGe8YQfiLQbf03D18tw";
 
 function camouVisualSlideName(index = visualIndex) {
   return CAMOU_VISUAL_DISPLAY_NAMES[index] || "Fotoanzeige";
@@ -3825,6 +3905,16 @@ function handleGlobeClick(event) {
         homeVideoStarted = true;
         homeVideoPlaying = true;
         homeVideoStarting = false;
+        // Falls zwischen Play-Klick und Promise-Aufloesung zum zweiten
+        // Planeten gewechselt wurde, dort ausschliesslich Wind abspielen.
+        if (camouSoundscapeMode === "planet") {
+          homeVideo.pause();
+          homeVideoPlaying = false;
+          stopHomeVideoFrameUpdates();
+          updateHomeVideoFrame();
+          camouPlaySelectedAmbientIfPossible();
+          return;
+        }
         // Fallback fuer Browser, die "playing" erst verzoegert melden.
         camouFadeAmbientForVideo();
 
@@ -5970,12 +6060,14 @@ function camouCreateRockyWorldTexture() {
 /* ============================================================
    CAMOU – FEDER AUF DEM ZWEITEN PLANETEN
    federb3nn3t.png / einjungeundderwindteaserwebseite.mp3
+   v12: Rueckseiten-Spawn, starke Windstoesse, Abbruchklick, planetarer Windloop
    Die Feder ist ein echtes, der Kugel folgendes 3D-Element.
    Nur waehrend des Teasers liegt ihre Darstellung vor dem Bildschirm.
 ============================================================ */
 
 const CAMOU_FEATHER_RATIO = 268 / 720;
-const CAMOU_FEATHER_HEIGHT = mobile ? 0.96 : 1.20;
+// Auf dem zweiten Planeten ca. 30 % kleiner als in der vorherigen Version.
+const CAMOU_FEATHER_HEIGHT = (mobile ? 0.96 : 1.20) * 0.70;
 const CAMOU_FEATHER_WIDTH = CAMOU_FEATHER_HEIGHT * CAMOU_FEATHER_RATIO;
 const CAMOU_FEATHER_RADIUS = CONFIG.radius;
 const CAMOU_FEATHER_Z_AXIS = new THREE.Vector3(0, 0, 1);
@@ -5990,6 +6082,7 @@ let camouFeatherDriftDuration = 0;
 let camouFeatherAngle = -0.14;
 let camouFeatherAngleFrom = camouFeatherAngle;
 let camouFeatherAngleTo = camouFeatherAngle;
+let camouFeatherStuckAngle = Math.PI / 2;
 let camouFeatherOverlay = null;
 let camouFeatherOverlayAnimation = null;
 let camouFeatherSoundContext = null;
@@ -6160,26 +6253,50 @@ function camouFeatherNewDirection() {
   axisA.cross(current).normalize();
   const axisB = new THREE.Vector3().crossVectors(current, axisA).normalize();
 
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const bearing = Math.random() * 2 * Math.PI;
-    const distance = camouFeatherRandom(0.20, 0.49);
+  // Mehr Weg pro Windstoss; die Feder wird nicht direkt auf die Vorderseite
+  // teleportiert. Von der Rueckseite aus steigt die Sichtbarkeit allmaehlich.
+  const behind = current.dot(front) < 0.18;
+  let best = null;
+  let bestScore = -Infinity;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const bearing = camouFeatherRandom(0, Math.PI * 2);
+    const travel = camouFeatherRandom(0.43, 0.93);
     const tangent = axisA.clone().multiplyScalar(Math.cos(bearing))
       .addScaledVector(axisB, Math.sin(bearing));
-    const candidate = current.clone().multiplyScalar(Math.cos(distance))
-      .addScaledVector(tangent, Math.sin(distance)).normalize();
-    // Im Vordergrund bleiben; niemals unbemerkt auf der Rueckseite landen.
-    if (candidate.dot(front) > 0.43) return candidate;
+    const candidate = current.clone().multiplyScalar(Math.cos(travel))
+      .addScaledVector(tangent, Math.sin(travel)).normalize();
+    const towardsCamera = candidate.dot(front);
+    // Auf der Rueckseite Windstoesse schrittweise zur sichtbaren Hemisphaere
+    // bevorzugen. Vorderseitig kann sie weiterhin fast frei umherwehen.
+    const score = behind ? towardsCamera + Math.random() * 0.16
+      : (towardsCamera > -0.65 ? Math.random() : -1);
+    if (score > bestScore) {
+      bestScore = score;
+      best = candidate;
+    }
   }
-  return current.clone().lerp(front, 0.18).normalize();
+  return best || current.clone();
 }
 
 function camouFeatherArrive() {
   if (!camouSecondPlanetGroup) return;
-  camouFeatherDirection.set(0.10, 0.15, 0.98).normalize();
-  camouFeatherAngle = camouFeatherRandom(-0.55, 0.5);
+  // Planet steht nach dem Anflug frontal; zuerst die aktuelle Ausrichtung
+  // synchronisieren, damit "Rueckseite" wirklich von der Kamera weg zeigt.
+  camouSecondPlanetGroup.quaternion.copy(camera.quaternion)
+    .multiply(camouGetExploreQuaternion());
+  camouSecondPlanetGroup.updateWorldMatrix(true, false);
+  const back = camouFeatherFrontDirection().negate();
+  const side = new THREE.Vector3(0, 1, 0).cross(back).normalize();
+  const up = new THREE.Vector3().crossVectors(back, side).normalize();
+  camouFeatherDirection.copy(back)
+    .addScaledVector(side, camouFeatherRandom(-0.14, 0.14))
+    .addScaledVector(up, camouFeatherRandom(-0.14, 0.14)).normalize();
+  camouFeatherAngle = camouFeatherRandom(-Math.PI, Math.PI);
   camouFeatherState = "rest";
   camouFeatherDeadline = performance.now() + camouFeatherRandom(2000, 3000);
   camouFeatherPlace(performance.now());
+  // Sichtbarkeit: true im 3D-System, aber die planetare Tiefenpruefung
+  // versteckt die Feder tatsaechlich hinter der undurchsichtigen Kugel.
   if (camouFeatherMesh) camouFeatherMesh.visible = camouFeatherImageReady;
   sceneNeedsRender = true;
 }
@@ -6188,10 +6305,14 @@ function camouFeatherStartDrift(now) {
   camouFeatherFrom.copy(camouFeatherDirection);
   camouFeatherTo.copy(camouFeatherNewDirection());
   camouFeatherAngleFrom = camouFeatherAngle;
+  // Schneller Wirbel: zufaellige 1-2 volle Umdrehungen pro Stoss.
   camouFeatherAngleTo = camouFeatherAngleFrom +
-    (Math.random() < 0.5 ? -1 : 1) * camouFeatherRandom(0.85, 3.15);
+    (Math.random() < 0.5 ? -1 : 1) * camouFeatherRandom(Math.PI * 2, Math.PI * 4);
   camouFeatherDriftStart = now;
-  camouFeatherDriftDuration = camouFeatherRandom(1000, 3000);
+  // Ein kurzer, kraeftiger Stoss; die 1-3 s bleiben die Ruheintervalle.
+  camouFeatherDriftDuration = camouFeatherReducedMotion
+    ? camouFeatherRandom(700, 1100)
+    : camouFeatherRandom(280, 750);
   camouFeatherState = "drift";
 }
 
@@ -6264,10 +6385,11 @@ function camouUpdateFeather(now) {
     const t = clamp(
       (now - camouFeatherDriftStart) / camouFeatherDriftDuration, 0, 1
     );
-    const easing = smooth(t);
+    // Windstoss startet ruckartig (schneller Angriff), klingt dann aus.
+    const easing = 1 - Math.pow(1 - t, 4.5);
     camouFeatherDirection.lerpVectors(camouFeatherFrom, camouFeatherTo, easing).normalize();
     camouFeatherAngle = lerp(camouFeatherAngleFrom, camouFeatherAngleTo, easing);
-    camouFeatherPlace(now, Math.sin(Math.PI * t) * 0.065);
+    camouFeatherPlace(now, Math.sin(Math.PI * t) * 0.11);
     if (t >= 1) {
       camouFeatherDirection.copy(camouFeatherTo);
       camouFeatherAngle %= 2 * Math.PI;
@@ -6294,15 +6416,26 @@ function camouFeatherPrimeSoundOnClick() {
 }
 
 function camouFeatherGlassPose() {
+  const angle = camouFeatherStuckAngle;
+  const sine = Math.abs(Math.sin(angle));
+  const cosine = Math.abs(Math.cos(angle));
+  // Auch die um 45-135 Grad gedrehte Feder muss komplett auf kleine
+  // Handy-Displays passen; die Rotation vergrössert die Bounding-Box.
+  const rotatedWidthFactor = CAMOU_FEATHER_RATIO * cosine + sine;
+  const rotatedHeightFactor = CAMOU_FEATHER_RATIO * sine + cosine;
   let height = Math.min(window.innerHeight * (mobile ? 0.57 : 0.67),
     mobile ? 460 : 650);
-  height = Math.min(height, window.innerWidth * 0.78 / CAMOU_FEATHER_RATIO);
+  height = Math.min(
+    height,
+    window.innerWidth * (mobile ? 0.82 : 0.85) / rotatedWidthFactor,
+    window.innerHeight * 0.80 / rotatedHeightFactor
+  );
   return {
     x: window.innerWidth / 2,
     y: window.innerHeight / 2,
     height,
     width: height * CAMOU_FEATHER_RATIO,
-    angle: -0.10
+    angle
   };
 }
 
@@ -6381,7 +6514,7 @@ function camouFeatherCancel() {
   camouFeatherState = "inactive";
   if (camouFeatherMesh) camouFeatherMesh.visible = false;
   camouFeatherButton.style.display = "none";
-  camouPlayAmbientIfPossible();
+  camouPlaySelectedAmbientIfPossible();
   sceneNeedsRender = true;
 }
 
@@ -6423,8 +6556,14 @@ async function camouFeatherPlayTeaser(token) {
 }
 
 async function camouFeatherReturn(token) {
-  if (token !== camouFeatherSequence) return;
+  if (token !== camouFeatherSequence || camouFeatherState === "return" ||
+      camouFeatherState === "inactive") return;
   camouFeatherState = "return";
+  if (camouFeatherOverlay) {
+    camouFeatherOverlay.style.pointerEvents = "none";
+    camouFeatherOverlay.style.cursor = "default";
+  }
+  // Derselbe Rueckflug gilt fuer Audioende und manuellen Abbruch.
   camouFeatherStopSound();
   const to = camouFeatherGetScreenPose();
   const glass = camouFeatherGlassPose();
@@ -6444,7 +6583,7 @@ async function camouFeatherReturn(token) {
   if (camouFeatherMesh && camouWorldMode === "planet") {
     camouFeatherMesh.visible = camouFeatherImageReady;
   }
-  camouPlayAmbientIfPossible();
+  camouPlaySelectedAmbientIfPossible();
   sceneNeedsRender = true;
 }
 
@@ -6455,18 +6594,38 @@ async function camouFeatherStartTeaser() {
   if (!origin?.visible) return;
 
   const token = ++camouFeatherSequence;
+  // Bei jedem neuen Klick einmalig 45-135 Grad waehlen und fuer den
+  // gesamten An- und Rueckflug beibehalten (kein Winkel-Sprung).
+  camouFeatherStuckAngle = THREE.MathUtils.degToRad(
+    camouFeatherRandom(45, 135)
+  );
   camouFeatherState = "fly";
   camouFeatherTeaserActive = true;
   camouFeatherButton.style.display = "none";
   camouFeatherMesh.visible = false;
-  camouPauseAmbientLoop();
+  camouPauseBothAmbientLoops();
   // AudioContext wird noch in dieser echten Klickaktion freigeschaltet.
   camouFeatherPrimeSoundOnClick();
 
   camouFeatherOverlay = document.createElement("img");
   camouFeatherOverlay.src = ASSETS.feather;
-  camouFeatherOverlay.alt = "Feder";
+  camouFeatherOverlay.alt = "Feder – klicken, um den Song abzubrechen";
   camouFeatherOverlay.decoding = "async";
+  camouFeatherOverlay.tabIndex = 0;
+  camouFeatherOverlay.setAttribute("role", "button");
+  camouFeatherOverlay.setAttribute("aria-label", "Teaser abbrechen und Feder zurueckschicken");
+  camouFeatherOverlay.addEventListener("pointerdown", event => event.stopPropagation());
+  camouFeatherOverlay.addEventListener("click", event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (camouFeatherState === "stuck") void camouFeatherReturn(token);
+  });
+  camouFeatherOverlay.addEventListener("keydown", event => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (camouFeatherState === "stuck") void camouFeatherReturn(token);
+  });
   Object.assign(camouFeatherOverlay.style, {
     position: "fixed",
     display: "block",
@@ -6484,6 +6643,9 @@ async function camouFeatherStartTeaser() {
   );
   if (!arrived || token !== camouFeatherSequence) return;
   camouFeatherState = "stuck";
+  camouFeatherOverlay.style.pointerEvents = "auto";
+  camouFeatherOverlay.style.cursor = "pointer";
+  camouFeatherOverlay.title = "Antippen, um den Teaser abzubrechen";
   await camouFeatherPlayTeaser(token);
 }
 
@@ -6805,6 +6967,9 @@ function camouFlyToWorld(world, sectionIndex = 0) {
   stage.classList.remove("dragging");
 
   if (world === "planet") {
+    // Schon beim Aufrufen des zweiten Planeten main-Loop unterbrechen.
+    // Im weiteren Flug spielt ausschliesslich windigecamou.mp3.
+    camouSwitchSoundscape("planet");
     // Exakte Ausgangsansicht von SCHAU REIN.
     camouPortalView = {
       x: rotationX,
@@ -6846,6 +7011,7 @@ function camouFlyToWorld(world, sectionIndex = 0) {
 
         if (camouWorldFlight === flight) {
           camouWorldFlight = null;
+          camouSwitchSoundscape("main");
         }
       });
 
@@ -7217,6 +7383,8 @@ else if (f.phase === "swapOut") {
       camouRestorePlanetSprite();
 
       camouWorldMode = "camou";
+      // Erst wenn die Hauptkugel wieder uebernommen hat, Hauptloop starten.
+      camouSwitchSoundscape("main");
 
       // Erst jetzt CAMOU-Drehung
       // zum gewaehlten Bereich vorbereiten.
@@ -8033,28 +8201,12 @@ if (youtubeModal) {
 
 // Hintergrundmusik gezielt steuern
 function camouSetYouTubeAudioSuppressed(suppressed) {
-
   youtubeVideoPlaying = Boolean(suppressed);
-
   if (youtubeVideoPlaying) {
-
-    // Laufende Lautstärke-Überblendungen abbrechen.
-    camouCancelAmbientFade();
-
-    // Hintergrundmusik sofort pausieren.
-    if (!camouAmbientAudio.paused) {
-      camouAmbientAudio.pause();
-    }
-
-    camouAmbientAudio.volume =
-      CAMOU_AMBIENT_BASE_VOLUME;
-
+    camouPauseBothAmbientLoops();
   } else {
-
-    // Hintergrundmusik wieder aufnehmen.
-    // Die bestehende HOME-Video-Logik bleibt aktiv.
-    camouPlayAmbientIfPossible();
-
+    // Nach YouTube zum aktuellen Planeten-Soundtrack zurueckkehren.
+    camouPlaySelectedAmbientIfPossible();
   }
 }
 
